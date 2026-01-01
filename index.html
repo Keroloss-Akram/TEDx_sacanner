@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#0f0f0f">
+    <title>TEDx Scanner</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: { tedx: '#E62B1E', dark: '#0f0f0f', surface: '#1E1E1E', error: '#CF6679' }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;700&display=swap');
+        body { font-family: 'Outfit', sans-serif; background-color: #0f0f0f; color: #F5F5F5; overscroll-behavior: none; }
+        
+        /* Modified Glass: More Solid (90% Opacity) */
+        .glass {
+            background: rgba(20, 20, 20, 0.9); /* Darker and less transparent */
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Modified Cards: More Solid */
+        .glass-card {
+            background: linear-gradient(145deg, rgba(45,45,45,0.9) 0%, rgba(30,30,30,0.95) 100%);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255,255,255,0.05);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4);
+        }
+        
+        /* Camera Centering Fixes */
+        #reader { width: 100%; height: 100%; border-radius: 1.5rem; overflow: hidden; background: black; position: relative; }
+        #reader video { object-fit: cover; width: 100% !important; height: 100% !important; border-radius: 1.5rem; }
+        
+        input:focus { outline: none; border-color: #E62B1E; box-shadow: 0 0 0 2px rgba(230, 43, 30, 0.2); }
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+        .pt-safe { padding-top: env(safe-area-inset-top); }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // Generate Unique Key for internal logic
+        const generateUID = () => Date.now().toString(36) + Math.random().toString(36).substr(2);
+
+        function App() {
+            const [attendees, setAttendees] = useState(() => {
+                try { return JSON.parse(localStorage.getItem('tedx_data_final_v4')) || []; } 
+                catch { return []; }
+            });
+            const [view, setView] = useState('home'); 
+            const [result, setResult] = useState(null); 
+
+            useEffect(() => {
+                localStorage.setItem('tedx_data_final_v4', JSON.stringify(attendees));
+            }, [attendees]);
+
+            // --- Handlers ---
+            const handleScan = (code) => {
+                if (!code) return;
+                const clean = code.trim();
+                const matches = attendees.filter(a => a.id === clean || a.name.toLowerCase() === clean.toLowerCase());
+
+                if (matches.length > 1) {
+                    setResult({ status: 'DUPLICATE', msg: 'Multiple tickets found!' });
+                } else if (matches.length === 1) {
+                    const p = matches[0];
+                    const newScans = (p.scans || 0) + 1;
+                    // Update by UID
+                    setAttendees(prev => prev.map(a => a.uid === p.uid ? {...a, scans: newScans} : a));
+                    setResult({ status: 'FOUND', attendee: {...p, scans: newScans} }); 
+                } else {
+                    setResult({ status: 'NOT_FOUND', msg: 'Invalid Ticket' });
+                }
+                setView('home');
+            };
+
+            const handleImport = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                if (attendees.length > 0 && !confirm("Warning: Replace current list?")) { e.target.value = ''; return; }
+                
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    const lines = ev.target.result.split('\n');
+                    const newStats = [];
+                    lines.forEach((l, i) => {
+                        if(i===0) return;
+                        const p = l.split(/[,;]/);
+                        if(p.length>=2) {
+                            const n=p[0].trim().replace(/"/g,''), i=p[1].trim().replace(/"/g,'');
+                            if(n&&i) newStats.push({ uid: generateUID() + i, name:n, id:i, scans:0 });
+                        }
+                    });
+                    
+                    // Filter duplicates (Exact match Name+ID)
+                    const unique = newStats.filter((v,i,a)=>a.findIndex(t=>(t.id===v.id && t.name===v.name))===i);
+                    
+                    if(unique.length) {
+                        setAttendees(unique.sort((a,b)=>a.name.localeCompare(b.name)));
+                        setResult(null);
+                        alert(`Imported ${unique.length} guests.`);
+                    }
+                    e.target.value = '';
+                };
+                reader.readAsText(file);
+            };
+
+            // Fix 1: Add Logic returns Boolean for Success/Fail
+            const addGuest = (n, i) => {
+                if(!n || !i) return false;
+                // Strict check: ID must be unique for manual add
+                if(attendees.some(a => a.id === i)) return false; 
+                
+                const newGuest = { uid: generateUID(), name: n, id: i, scans: 0 };
+                setAttendees(prev => [...prev, newGuest].sort((a,b) => a.name.localeCompare(b.name)));
+                return true;
+            };
+
+            const delGuest = (uid) => {
+                if(confirm("Delete?")) setAttendees(p => p.filter(a=>a.uid!==uid));
+            };
+
+            // Fix 2: Edit Logic validates ID uniqueness if changed
+            const editGuest = (uid, n, i, s) => {
+                const person = attendees.find(a => a.uid === uid);
+                if (!person) return false;
+
+                // If ID changed AND new ID exists -> Fail
+                if (i !== person.id && attendees.some(a => a.id === i)) {
+                    return false; 
+                }
+
+                setAttendees(p => p.map(a => 
+                    a.uid === uid ? { ...a, name:n, id:i, scans:parseInt(s)||0 } : a
+                ).sort((a,b)=>a.name.localeCompare(b.name)));
+                
+                return true; 
+            };
+
+            return (
+                <div className="flex flex-col h-[100dvh] w-full max-w-md mx-auto relative bg-gradient-to-b from-[#1a1a1a] to-[#0f0f0f]">
+                    <div className="pt-safe px-6 pb-4 flex justify-between items-center glass z-20 rounded-b-3xl shadow-lg">
+                        <div>
+                            <p className="text-gray-400 text-xs tracking-widest uppercase mb-1">Event Organizer</p>
+                            <h1 className="text-white font-bold text-2xl tracking-tight"><span className="text-tedx">TEDx</span> Scanner</h1>
+                        </div>
+                        <div className="w-10 h-10 rounded-full bg-tedx/10 flex items-center justify-center border border-tedx/30">
+                            <i className="fa-solid fa-user-astronaut text-tedx"></i>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto pb-32 px-4 pt-6 scrollbar-hide">
+                        {view === 'home' && <Home attendees={attendees} result={result} onClear={()=>setResult(null)} onScan={()=>setView('scan')} />}
+                        {view === 'scan' && <Scanner onScan={handleScan} />}
+                        {view === 'list' && <Database list={attendees} onImport={handleImport} onAdd={addGuest} onDel={delGuest} onEdit={editGuest} />}
+                    </div>
+
+                    <div className="fixed bottom-6 left-4 right-4 z-30 pb-safe">
+                        <div className="glass rounded-full h-16 flex justify-around items-center px-2 shadow-2xl">
+                            <NavBtn icon="house" label="Home" active={view==='home'} onClick={()=>setView('home')} />
+                            <button onClick={()=>setView('scan')} className="w-14 h-14 bg-tedx rounded-full flex items-center justify-center text-white shadow-lg shadow-tedx/40 -translate-y-6 border-4 border-[#0f0f0f] active:scale-90 transition-transform">
+                                <i className="fa-solid fa-qrcode text-xl"></i>
+                            </button>
+                            <NavBtn icon="users" label="Guests" active={view==='list'} onClick={()=>setView('list')} />
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // --- Sub Components ---
+
+        const Home = ({ attendees, result, onClear, onScan }) => {
+            const total = attendees.length;
+            const checked = attendees.filter(a => a.scans > 0).length;
+            const percentage = total > 0 ? Math.round((checked / total) * 100) : 0;
+
+            return (
+                <div className="flex flex-col gap-6 animate-fade-in">
+                    <div className="grid grid-cols-2 gap-4">
+                        <div className="glass-card p-5 rounded-3xl relative overflow-hidden">
+                            <p className="text-gray-400 text-xs font-medium uppercase mb-2">Total Guests</p>
+                            <p className="text-3xl font-bold text-white">{total}</p>
+                        </div>
+                        <div className="glass-card p-5 rounded-3xl relative overflow-hidden">
+                            <p className="text-gray-400 text-xs font-medium uppercase mb-2">Checked In</p>
+                            <div className="flex items-end gap-2">
+                                <p className="text-3xl font-bold text-green-400">{checked}</p>
+                                <p className="text-xs text-green-500/70 mb-1.5">{percentage}%</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    {result ? (
+                        <div className="glass-card p-8 rounded-[2rem] text-center border-t border-white/10 animate-fade-in">
+                            <div className="flex justify-center mb-6">
+                                {result.status === 'FOUND' 
+                                    ? (result.attendee.scans === 1 
+                                        ? <div className="w-20 h-20 rounded-full bg-green-500/20 flex items-center justify-center text-green-400 text-4xl"><i className="fa-solid fa-check"></i></div>
+                                        : <div className="w-20 h-20 rounded-full bg-yellow-500/20 flex items-center justify-center text-yellow-400 text-4xl"><i className="fa-solid fa-triangle-exclamation"></i></div>
+                                      )
+                                    : <div className="w-20 h-20 rounded-full bg-red-500/20 flex items-center justify-center text-red-400 text-4xl"><i className="fa-solid fa-xmark"></i></div>
+                                }
+                            </div>
+                            
+                            {result.status === 'FOUND' ? (
+                                <>
+                                    <h2 className="text-2xl font-bold text-white mb-1">{result.attendee.name}</h2>
+                                    <p className="text-tedx font-mono text-sm tracking-wider opacity-90">{result.attendee.id}</p>
+                                    <div className={`mt-6 py-2 px-4 rounded-xl inline-flex items-center gap-2 ${result.attendee.scans === 1 ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-400'}`}>
+                                        <span className="font-bold text-sm">
+                                            {result.attendee.scans === 1 ? "Valid (First Scan)" : `Used: ${result.attendee.scans} times`}
+                                        </span>
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <h2 className="text-xl font-bold text-white mb-2">{result.status === 'DUPLICATE' ? 'Duplicate Warning' : 'Access Denied'}</h2>
+                                    <p className="text-gray-400 text-sm">{result.msg}</p>
+                                </>
+                            )}
+                            <button onClick={onClear} className="w-full mt-8 py-4 bg-white text-black rounded-2xl font-bold hover:bg-gray-200 transition-colors active:scale-95">Scan Next Guest</button>
+                        </div>
+                    ) : (
+                        <div className="flex flex-col items-center justify-center py-12 opacity-40">
+                            <i className="fa-solid fa-camera-retro text-6xl mb-4 text-gray-500"></i>
+                            <p className="text-sm font-medium">Ready to start scanning</p>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // --- Fix 3: Stable Scanner with Center Box ---
+        const Scanner = ({ onScan }) => {
+            const scannerRef = useRef(null);
+            const isMounted = useRef(true);
+
+            useEffect(() => {
+                isMounted.current = true;
+                const scanner = new Html5Qrcode("reader");
+                scannerRef.current = scanner;
+
+                scanner.start({ facingMode: "environment" }, { fps: 15, qrbox: 250, aspectRatio: 1.0 }, 
+                    (decoded) => {
+                        if(!isMounted.current) return;
+                        scanner.stop().then(() => {
+                            scanner.clear();
+                            onScan(decoded);
+                        }).catch(e => onScan(decoded)); // Fail-safe
+                    }, 
+                    ()=>{}
+                ).catch(() => {});
+
+                // Cleanup on unmount (Home button press)
+                return () => {
+                    isMounted.current = false;
+                    if(scanner.isScanning) {
+                        scanner.stop().then(() => scanner.clear()).catch(()=>{});
+                    } else {
+                        scanner.clear();
+                    }
+                };
+            }, []);
+
+            return (
+                <div className="flex flex-col h-full items-center justify-center">
+                    {/* Centered Box Logic */}
+                    <div className="relative w-64 h-64 rounded-3xl overflow-hidden border-2 border-tedx/50 shadow-[0_0_40px_rgba(230,43,30,0.2)] bg-black">
+                        <div id="reader" className="w-full h-full"></div>
+                        {/* Overlay Corners */}
+                        <div className="absolute inset-0 pointer-events-none border-[24px] border-black/30"></div>
+                        <div className="absolute top-1/2 left-4 right-4 h-0.5 bg-red-500/50 blur-sm animate-pulse"></div>
+                    </div>
+                    <p className="mt-8 bg-black/40 px-6 py-2 rounded-full text-sm text-white/80 backdrop-blur-md border border-white/5">Point camera at ticket</p>
+                </div>
+            );
+        };
+
+        const Database = ({ list, onImport, onAdd, onDel, onEdit }) => {
+            const [q, setQ] = useState("");
+            const [showAdd, setShowAdd] = useState(false);
+            const [editItem, setEditItem] = useState(null);
+            const filtered = list.filter(a => a.name.toLowerCase().includes(q.toLowerCase()) || a.id.toLowerCase().includes(q.toLowerCase()));
+
+            return (
+                <div className="animate-fade-in">
+                    <div className="flex gap-3 mb-6">
+                        <div className="relative flex-1">
+                            <i className="fa-solid fa-search absolute left-4 top-3.5 text-gray-500"></i>
+                            <input className="w-full glass bg-transparent text-white pl-10 pr-4 py-3 rounded-2xl placeholder-gray-600" placeholder="Search..." value={q} onChange={e=>setQ(e.target.value)} />
+                        </div>
+                        <button onClick={()=>setShowAdd(true)} className="w-12 h-12 bg-white text-black rounded-2xl flex items-center justify-center shadow-lg active:scale-90 transition-transform"><i className="fa-solid fa-plus text-lg"></i></button>
+                        <label className="w-12 h-12 glass rounded-2xl flex items-center justify-center text-tedx cursor-pointer active:scale-90 transition-transform">
+                            <input type="file" className="hidden" onChange={onImport} />
+                            <i className="fa-solid fa-cloud-arrow-up text-lg"></i>
+                        </label>
+                    </div>
+
+                    <div className="space-y-3">
+                        {filtered.map((item, idx) => (
+                            <div key={`${item.uid}-${idx}`} className="glass-card p-4 rounded-2xl flex items-center justify-between group">
+                                <div className="flex items-center gap-4 min-w-0">
+                                    <div className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold ${item.scans > 0 ? 'bg-green-500/20 text-green-400' : 'bg-white/5 text-gray-400'}`}>{item.name.charAt(0).toUpperCase()}</div>
+                                    <div className="truncate">
+                                        <h3 className="text-white font-medium truncate">{item.name}</h3>
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-tedx text-xs font-mono bg-tedx/5 px-1.5 py-0.5 rounded">{item.id}</span>
+                                            {item.scans > 0 && <span className="text-[10px] text-green-400 bg-green-500/10 px-1.5 py-0.5 rounded">Check-in: {item.scans}</span>}
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
+                                    <button onClick={()=>setEditItem(item)} className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-gray-400"><i className="fa-solid fa-pen text-xs"></i></button>
+                                    <button onClick={()=>onDel(item.uid)} className="w-8 h-8 rounded-full hover:bg-red-500/20 flex items-center justify-center text-gray-400 hover:text-red-400"><i className="fa-solid fa-trash text-xs"></i></button>
+                                </div>
+                            </div>
+                        ))}
+                        {filtered.length === 0 && <div className="text-center py-10 text-gray-600">No guests found</div>}
+                    </div>
+
+                    {showAdd && <AddModal onClose={() => setShowAdd(false)} onSubmit={onAdd} />}
+                    {editItem && <EditModal item={editItem} onClose={() => setEditItem(null)} onSubmit={onEdit} />}
+                </div>
+            );
+        };
+
+        const AddModal = ({ onClose, onSubmit }) => {
+            const [n, setN] = useState("");
+            const [i, setI] = useState("");
+            const [err, setErr] = useState("");
+            
+            return (
+                <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                    <div className="glass-card w-full max-w-xs rounded-3xl p-6 animate-fade-in border border-white/10">
+                        <h3 className="text-xl font-bold text-white mb-6">Add New Guest</h3>
+                        <div className="space-y-4">
+                            <input className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-white focus:border-tedx outline-none transition-colors" placeholder="Full Name" value={n} onChange={e=>{setN(e.target.value); setErr("")}} />
+                            <input className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-white focus:border-tedx outline-none transition-colors" placeholder="Ticket ID" value={i} onChange={e=>{setI(e.target.value); setErr("")}} />
+                            {err && <p className="text-error text-xs ml-1">{err}</p>}
+                        </div>
+                        <div className="flex gap-3 mt-8">
+                            <button onClick={onClose} className="flex-1 py-3 rounded-xl text-gray-400 hover:bg-white/5 transition-colors">Cancel</button>
+                            <button onClick={()=>{
+                                if(!n.trim() || !i.trim()) { setErr("Please fill all fields"); return; }
+                                // Fix 2: Execute onSubmit and check result
+                                if(onSubmit(n, i)) { onClose(); } else { setErr("ID Already Exists!"); }
+                            }} className="flex-1 py-3 rounded-xl bg-tedx text-white font-bold hover:bg-red-700 transition-colors shadow-lg shadow-tedx/20">Add</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const EditModal = ({ item, onClose, onSubmit }) => {
+            const [n, setN] = useState(item.name);
+            const [i, setI] = useState(item.id);
+            const [s, setS] = useState(item.scans);
+            const [err, setErr] = useState("");
+
+            return (
+                <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                    <div className="glass-card w-full max-w-xs rounded-3xl p-6 animate-fade-in border border-white/10">
+                        <h3 className="text-xl font-bold text-white mb-6">Edit Info</h3>
+                        <div className="space-y-4">
+                            <input className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-white focus:border-tedx outline-none" value={n} onChange={e=>setN(e.target.value)} />
+                            <input className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-white focus:border-tedx outline-none" value={i} onChange={e=>{setI(e.target.value); setErr("")}} />
+                            <input type="number" className="w-full bg-black/30 border border-white/10 rounded-xl p-3 text-white focus:border-tedx outline-none" value={s} onChange={e=>setS(e.target.value)} placeholder="Scans" />
+                            {err && <p className="text-error text-xs ml-1">{err}</p>}
+                        </div>
+                        <div className="flex gap-3 mt-8">
+                            <button onClick={onClose} className="flex-1 py-3 rounded-xl text-gray-400 hover:bg-white/5">Cancel</button>
+                            <button onClick={()=>{ 
+                                // Fix 3: Execute onSubmit (Edit) and check result
+                                if(onSubmit(item.uid, n, i, s)) { onClose(); } else { setErr("ID Already Exists!"); }
+                            }} className="flex-1 py-3 rounded-xl bg-tedx text-white font-bold hover:bg-red-700 shadow-lg shadow-tedx/20">Save</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const NavBtn = ({ icon, label, active, onClick }) => (
+            <button onClick={onClick} className={`flex flex-col items-center justify-center w-16 h-full transition-all duration-300 ${active ? 'opacity-100' : 'opacity-50 hover:opacity-80'}`}>
+                <div className={`mb-1 transition-all ${active ? 'text-white scale-110' : 'text-gray-400'}`}><i className={`fa-solid fa-${icon} text-lg`}></i></div>
+                <span className={`text-[10px] font-medium tracking-wide ${active ? 'text-white' : 'text-gray-400'}`}>{label}</span>
+                {active && <div className="w-1 h-1 bg-tedx rounded-full mt-1"></div>}
+            </button>
+        );
+
+        const StatusIcon = ({status, scans}) => {
+            if(status === 'FOUND') {
+                return scans === 1 
+                    ? <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-green-600 to-green-400 flex items-center justify-center shadow-[0_0_30px_rgba(74,222,128,0.4)]"><i className="fa-solid fa-check text-4xl text-white"></i></div>
+                    : <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-yellow-500 to-amber-400 flex items-center justify-center shadow-[0_0_30px_rgba(251,191,36,0.4)]"><i className="fa-solid fa-triangle-exclamation text-4xl text-white"></i></div>
+            }
+            return <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-red-600 to-red-500 flex items-center justify-center shadow-[0_0_30px_rgba(239,68,68,0.4)]"><i className="fa-solid fa-xmark text-4xl text-white"></i></div>
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
